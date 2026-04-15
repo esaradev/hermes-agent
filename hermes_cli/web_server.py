@@ -2172,17 +2172,49 @@ def _wiki_tokens(text: str) -> set[str]:
     return set(_WIKI_TOKEN_RE.findall(text.lower()))
 
 
-def _wiki_together_key() -> str:
-    key = os.environ.get("TOGETHER_API_KEY", "").strip()
-    if key:
-        return key
+_WIKI_PROVIDERS = [
+    ("openrouter", "OPENROUTER_API_KEY",
+     "https://openrouter.ai/api/v1/chat/completions",
+     "anthropic/claude-haiku-4-5"),
+    ("anthropic_openai", "ANTHROPIC_API_KEY",
+     "https://api.anthropic.com/v1/chat/completions",
+     "claude-haiku-4-5"),
+    ("openai", "OPENAI_API_KEY",
+     "https://api.openai.com/v1/chat/completions",
+     "gpt-4o-mini"),
+    ("together", "TOGETHER_API_KEY",
+     "https://api.together.xyz/v1/chat/completions",
+     "meta-llama/Llama-3.1-8B-Instruct-Turbo"),
+]
+
+
+def _wiki_env_file_keys() -> Dict[str, str]:
+    out: Dict[str, str] = {}
     hh = os.environ.get("HERMES_HOME", "")
     env_path = Path(hh) / ".env" if hh else None
-    if env_path and env_path.exists():
+    if not env_path or not env_path.exists():
+        return out
+    try:
         for line in env_path.read_text().splitlines():
-            if line.startswith("TOGETHER_API_KEY="):
-                return line.split("=", 1)[1].strip()
-    return ""
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            out[k.strip()] = v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+def _wiki_pick_llm() -> Optional[tuple[str, str, str, str]]:
+    """Return (key, endpoint, model, name) for the first configured provider."""
+    env_file = _wiki_env_file_keys()
+    model_override = os.environ.get("WIKI_LLM_MODEL", "").strip()
+    for name, env_var, endpoint, default_model in _WIKI_PROVIDERS:
+        key = os.environ.get(env_var, "").strip() or env_file.get(env_var, "").strip()
+        if key:
+            return key, endpoint, model_override or default_model, name
+    return None
 
 
 def _load_wiki_pages_full() -> List[Dict[str, Any]]:
@@ -2258,16 +2290,17 @@ async def wiki_ask(req: _AskRequest) -> Dict[str, Any]:
             "reason": "No pages mention any keywords from your question.",
         }
 
-    key = _wiki_together_key()
-    if not key:
+    picked = _wiki_pick_llm()
+    if not picked:
         return {
             "question": q,
             "answer": "",
             "citations": [],
             "pages_considered": [p["path"] for p in top],
             "mode": "no_key",
-            "reason": "TOGETHER_API_KEY not set — retrieved pages listed below.",
+            "reason": "No LLM provider key found (OPENROUTER_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY / TOGETHER_API_KEY) — retrieved pages listed below.",
         }
+    key, endpoint, default_model, _provider = picked
 
     context = "\n\n".join(
         f"=== [[{p['path']}]] ===\n"
@@ -2283,9 +2316,8 @@ async def wiki_ask(req: _AskRequest) -> Dict[str, Any]:
         f"[[path]] wikilink inline."
     )
 
-    model = os.environ.get("WIKI_LLM_MODEL", "meta-llama/Llama-3.1-8B-Instruct-Turbo")
     payload = json.dumps({
-        "model": model,
+        "model": default_model,
         "messages": [
             {"role": "system", "content": _ASK_SYSTEM},
             {"role": "user", "content": user_prompt},
@@ -2294,7 +2326,7 @@ async def wiki_ask(req: _AskRequest) -> Dict[str, Any]:
         "temperature": 0.2,
     }).encode("utf-8")
     http_req = urllib.request.Request(
-        "https://api.together.xyz/v1/chat/completions",
+        endpoint,
         data=payload,
         headers={
             "Authorization": f"Bearer {key}",

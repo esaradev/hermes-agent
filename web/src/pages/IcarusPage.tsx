@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Component, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   api,
   type WikiPage,
@@ -8,9 +8,46 @@ import {
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
+class IcarusBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
+> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidCatch(error: Error, info: unknown) {
+    // surface to console for quick debugging
+    console.error("IcarusPage crashed:", error, info);
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="border border-destructive/40 bg-destructive/5 p-4 font-courier text-xs">
+          <div className="text-destructive mb-1">Icarus page crashed:</div>
+          <pre className="whitespace-pre-wrap text-foreground/80">
+            {this.state.error.message}
+            {"\n\n"}
+            {this.state.error.stack}
+          </pre>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export default function IcarusPageWrapped() {
+  return (
+    <IcarusBoundary>
+      <IcarusPageInner />
+    </IcarusBoundary>
+  );
+}
+
 const TYPE_ORDER = ["source", "entity", "topic", "index", "note"] as const;
 
-export default function IcarusPage() {
+function IcarusPageInner() {
   const [data, setData] = useState<WikiPagesResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -69,6 +106,8 @@ export default function IcarusPage() {
   const current =
     (selected ? pages.find((p) => p.path === selected) : filtered[0]) ?? null;
 
+  const pagePaths = useMemo(() => new Set(pages.map((p) => p.path)), [pages]);
+
   if (loading) {
     return (
       <p className="font-courier text-xs text-muted-foreground">Loading wiki…</p>
@@ -76,12 +115,28 @@ export default function IcarusPage() {
   }
 
   if (error) {
+    const tokenPresent = typeof window !== "undefined" && !!window.__HERMES_SESSION_TOKEN__;
     return (
-      <div className="max-w-2xl border border-border p-4">
-        <div className="font-courier text-xs text-destructive">{error}</div>
-        <p className="mt-2 font-courier text-xs text-muted-foreground">
-          Icarus reads from <code>$FABRIC_DIR/wiki</code>.
-        </p>
+      <div className="max-w-2xl border border-border p-4 space-y-3">
+        <div className="font-courier text-xs text-destructive">
+          Cannot load wiki: {error}
+        </div>
+        <div className="font-courier text-xs text-muted-foreground space-y-1">
+          <div>session token present in page: <code>{String(tokenPresent)}</code></div>
+          <div>
+            Icarus reads from <code>$FABRIC_DIR/wiki</code>.
+          </div>
+          <div>
+            If the backend restarted after this tab loaded, close the tab and
+            open a fresh one.
+          </div>
+        </div>
+        <button
+          onClick={() => window.location.reload()}
+          className="border border-border px-3 py-1 font-courier text-xs hover:bg-foreground/5"
+        >
+          Retry
+        </button>
       </div>
     );
   }
@@ -121,8 +176,6 @@ export default function IcarusPage() {
       setAsking(false);
     }
   };
-
-  const pagePaths = useMemo(() => new Set(pages.map((p) => p.path)), [pages]);
 
   return (
     <div className="space-y-4">
