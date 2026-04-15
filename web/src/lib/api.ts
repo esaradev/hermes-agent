@@ -187,6 +187,12 @@ export const api = {
   getWikiPages: () => fetchJSON<WikiPagesResponse>("/api/wiki/pages"),
   getWikiPage: (path: string) =>
     fetchJSON<WikiPage>(`/api/wiki/page?path=${encodeURIComponent(path)}`),
+  askWiki: (question: string, maxPages = 6) =>
+    fetchJSON<WikiAskResponse>("/api/wiki/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, max_pages: maxPages }),
+    }),
 };
 
 export interface PlatformStatus {
@@ -439,4 +445,13 @@ export interface WikiPagesResponse {
   fabric_dir: string;
   wiki_dir: string;
   exists: boolean;
+}
+
+export interface WikiAskResponse {
+  question: string;
+  answer: string;
+  citations: string[];
+  pages_considered: string[];
+  mode: "llm" | "no_key" | "no_match" | "empty" | "error";
+  reason: string;
 }

@@ -2158,6 +2158,192 @@ async def wiki_pages() -> Dict[str, Any]:
     }
 
 
+_ASK_SYSTEM = (
+    "You answer questions strictly from the provided wiki pages. Cite the "
+    "pages you used with their [[path]] wikilinks inline in your answer. "
+    "If the pages don't contain the answer, say so plainly — do not make "
+    "up facts. Be concise."
+)
+
+_WIKI_TOKEN_RE = re.compile(r"[a-z0-9]{3,}")
+
+
+def _wiki_tokens(text: str) -> set[str]:
+    return set(_WIKI_TOKEN_RE.findall(text.lower()))
+
+
+def _wiki_together_key() -> str:
+    key = os.environ.get("TOGETHER_API_KEY", "").strip()
+    if key:
+        return key
+    hh = os.environ.get("HERMES_HOME", "")
+    env_path = Path(hh) / ".env" if hh else None
+    if env_path and env_path.exists():
+        for line in env_path.read_text().splitlines():
+            if line.startswith("TOGETHER_API_KEY="):
+                return line.split("=", 1)[1].strip()
+    return ""
+
+
+def _load_wiki_pages_full() -> List[Dict[str, Any]]:
+    wiki = _wiki_dir()
+    out: List[Dict[str, Any]] = []
+    if not wiki.exists():
+        return out
+    for sub in _WIKI_SUBDIRS:
+        d = wiki / sub
+        if not d.is_dir():
+            continue
+        for f in sorted(d.glob("*.md")):
+            text = f.read_text("utf-8", errors="replace")
+            fm, body = _parse_wiki_frontmatter(text)
+            out.append({
+                "path": f"{sub}/{f.stem}",
+                "title": fm.get("title", f.stem),
+                "summary": fm.get("summary", ""),
+                "body": body,
+            })
+    return out
+
+
+class _AskRequest(BaseModel):
+    question: str
+    max_pages: int = 6
+
+
+@app.post("/api/wiki/ask")
+async def wiki_ask(req: _AskRequest) -> Dict[str, Any]:
+    q = req.question.strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="question is required")
+
+    pages = _load_wiki_pages_full()
+    if not pages:
+        return {
+            "question": q,
+            "answer": "",
+            "citations": [],
+            "pages_considered": [],
+            "mode": "empty",
+            "reason": "No wiki pages found. Ingest a source first.",
+        }
+
+    q_tokens = _wiki_tokens(q)
+    if not q_tokens:
+        return {
+            "question": q,
+            "answer": "",
+            "citations": [],
+            "pages_considered": [],
+            "mode": "no_match",
+            "reason": "Question has no indexable terms.",
+        }
+
+    scored: List[tuple[int, Dict[str, Any]]] = []
+    for p in pages:
+        haystack = " ".join([p["title"], p["summary"], p["body"]])
+        overlap = len(q_tokens & _wiki_tokens(haystack))
+        if overlap:
+            scored.append((overlap, p))
+    scored.sort(key=lambda s: s[0], reverse=True)
+    top = [p for _, p in scored[: max(1, req.max_pages)]]
+
+    if not top:
+        return {
+            "question": q,
+            "answer": "",
+            "citations": [],
+            "pages_considered": [],
+            "mode": "no_match",
+            "reason": "No pages mention any keywords from your question.",
+        }
+
+    key = _wiki_together_key()
+    if not key:
+        return {
+            "question": q,
+            "answer": "",
+            "citations": [],
+            "pages_considered": [p["path"] for p in top],
+            "mode": "no_key",
+            "reason": "TOGETHER_API_KEY not set — retrieved pages listed below.",
+        }
+
+    context = "\n\n".join(
+        f"=== [[{p['path']}]] ===\n"
+        f"Title: {p['title']}\n"
+        f"Summary: {p['summary']}\n\n"
+        f"{p['body'][:2000]}"
+        for p in top
+    )
+    user_prompt = (
+        f"Wiki pages (use only these):\n\n{context}\n\n"
+        f"Question: {q}\n\n"
+        f"Answer using only the pages above. Cite each page you use with its "
+        f"[[path]] wikilink inline."
+    )
+
+    model = os.environ.get("WIKI_LLM_MODEL", "meta-llama/Llama-3.1-8B-Instruct-Turbo")
+    payload = json.dumps({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": _ASK_SYSTEM},
+            {"role": "user", "content": user_prompt},
+        ],
+        "max_tokens": 700,
+        "temperature": 0.2,
+    }).encode("utf-8")
+    http_req = urllib.request.Request(
+        "https://api.together.xyz/v1/chat/completions",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(http_req, timeout=30) as resp:
+            body = json.loads(resp.read())
+        answer = body["choices"][0]["message"]["content"].strip()
+    except urllib.error.HTTPError as http_exc:
+        detail = ""
+        try:
+            detail = http_exc.read().decode("utf-8", errors="replace").strip()
+        except Exception:
+            detail = ""
+        reason = f"http-{http_exc.code}" + (f": {detail[:120]}" if detail else "")
+        return {
+            "question": q, "answer": "", "citations": [],
+            "pages_considered": [p["path"] for p in top],
+            "mode": "error", "reason": reason,
+        }
+    except Exception as exc:
+        return {
+            "question": q, "answer": "", "citations": [],
+            "pages_considered": [p["path"] for p in top],
+            "mode": "error", "reason": str(exc)[:200],
+        }
+
+    top_paths = {p["path"] for p in top}
+    cited_raw = re.findall(r"\[\[([^\]]+)\]\]", answer)
+    seen: set = set()
+    citations = []
+    for c in cited_raw:
+        if c in top_paths and c not in seen:
+            seen.add(c)
+            citations.append(c)
+
+    return {
+        "question": q,
+        "answer": answer,
+        "citations": citations,
+        "pages_considered": [p["path"] for p in top],
+        "mode": "llm",
+        "reason": f"Answered from {len(citations)} cited page(s).",
+    }
+
+
 @app.get("/api/wiki/page")
 async def wiki_page(path: str) -> Dict[str, Any]:
     """Return one page by `subdir/slug` relative path (no `.md` suffix)."""

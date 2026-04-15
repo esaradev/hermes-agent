@@ -1,30 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { BookOpen, FileText, FolderOpen, Search, Tag, Users } from "lucide-react";
-import { api, type WikiPage, type WikiPagesResponse } from "@/lib/api";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  api,
+  type WikiPage,
+  type WikiPagesResponse,
+  type WikiAskResponse,
+} from "@/lib/api";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
 const TYPE_ORDER = ["source", "entity", "topic", "index", "note"] as const;
-
-const TYPE_ICONS: Record<string, typeof FileText> = {
-  source: FolderOpen,
-  entity: Users,
-  topic: Tag,
-  index: BookOpen,
-  note: FileText,
-};
-
-const MODE_VARIANTS: Record<
-  string,
-  "default" | "secondary" | "destructive" | "outline" | "success" | "warning"
-> = {
-  llm: "success",
-  heuristic: "outline",
-  "heuristic-no-key": "outline",
-  "heuristic-fallback": "warning",
-};
 
 export default function IcarusPage() {
   const [data, setData] = useState<WikiPagesResponse | null>(null);
@@ -32,6 +16,10 @@ export default function IcarusPage() {
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<string | null>(null);
   const [q, setQ] = useState("");
+
+  const [askInput, setAskInput] = useState("");
+  const [ask, setAsk] = useState<WikiAskResponse | null>(null);
+  const [asking, setAsking] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -81,154 +69,226 @@ export default function IcarusPage() {
   const current =
     (selected ? pages.find((p) => p.path === selected) : filtered[0]) ?? null;
 
-  const sourceCount = pages.filter((p) => p.type === "source").length;
-
   if (loading) {
-    return <p className="font-display text-xs text-muted-foreground">Loading wiki…</p>;
+    return (
+      <p className="font-courier text-xs text-muted-foreground">Loading wiki…</p>
+    );
   }
 
   if (error) {
     return (
-      <Card className="max-w-2xl">
-        <CardHeader>
-          <CardTitle>Icarus</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <p className="font-display text-xs text-destructive">{error}</p>
-          <p className="mt-2 font-courier text-xs text-muted-foreground">
-            The Icarus wiki view reads from $FABRIC_DIR/wiki. Confirm the dashboard
-            was launched with access to that directory.
-          </p>
-        </CardContent>
-      </Card>
+      <div className="max-w-2xl border border-border p-4">
+        <div className="font-courier text-xs text-destructive">{error}</div>
+        <p className="mt-2 font-courier text-xs text-muted-foreground">
+          Icarus reads from <code>$FABRIC_DIR/wiki</code>.
+        </p>
+      </div>
     );
   }
 
   if (!data?.exists || pages.length === 0) {
     return (
-      <Card className="max-w-2xl">
-        <CardHeader>
-          <CardTitle>Icarus — no wiki yet</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-2">
-          <p className="font-display text-xs text-muted-foreground">
-            Looking in <code className="font-courier">{data?.wiki_dir ?? "~/fabric/wiki"}</code>.
-          </p>
-          <p className="font-courier text-xs text-muted-foreground">
-            Drop a source into <code>{data?.fabric_dir ?? "~/fabric"}/raw/inbox/</code>,
-            then have an agent call <code>wiki_init</code> and <code>wiki_ingest</code>.
-          </p>
-        </CardContent>
-      </Card>
+      <div className="max-w-2xl border border-border p-4 font-courier text-xs text-muted-foreground space-y-2">
+        <p>
+          No wiki pages yet in <code>{data?.wiki_dir ?? "~/fabric/wiki"}</code>.
+        </p>
+        <p>
+          Drop a file in <code>{data?.fabric_dir ?? "~/fabric"}/raw/inbox/</code>,
+          then have an agent call <code>wiki_init</code> and{" "}
+          <code>wiki_ingest</code>.
+        </p>
+      </div>
     );
   }
 
+  const submitAsk = async () => {
+    const question = askInput.trim();
+    if (!question) return;
+    setAsking(true);
+    try {
+      const r = await api.askWiki(question);
+      setAsk(r);
+    } catch (e) {
+      setAsk({
+        question,
+        answer: "",
+        citations: [],
+        pages_considered: [],
+        mode: "error",
+        reason: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setAsking(false);
+    }
+  };
+
+  const pagePaths = useMemo(() => new Set(pages.map((p) => p.path)), [pages]);
+
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-3 gap-3">
-        <StatCard label="Pages" value={String(pages.length)} />
-        <StatCard label="Sources" value={String(sourceCount)} />
-        <StatCard label="Wiki dir" value={shortPath(data.wiki_dir)} mono />
-      </div>
+      <AskPanel
+        input={askInput}
+        onInput={setAskInput}
+        onSubmit={submitAsk}
+        asking={asking}
+        result={ask}
+        paths={pagePaths}
+        onNavigate={(p) => {
+          setSelected(p);
+          setAsk(null);
+        }}
+        onClear={() => {
+          setAsk(null);
+          setAskInput("");
+        }}
+      />
 
-      <div className="grid grid-cols-[320px_1fr] gap-4">
-        <Card className="overflow-hidden">
-          <div className="p-2 border-b border-border">
-            <div className="relative">
-              <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-              <Input
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder="Search pages"
-                className="h-8 pl-7"
-              />
-            </div>
-          </div>
-          <div className="max-h-[70vh] overflow-y-auto">
-            {TYPE_ORDER.map((t) => {
-              const ps = grouped[t];
-              if (!ps || ps.length === 0) return null;
-              const Icon = TYPE_ICONS[t] ?? FileText;
-              return (
-                <div key={t}>
-                  <div className="flex items-center gap-1.5 border-y border-border bg-secondary/40 px-3 py-1.5 font-display text-[0.65rem] uppercase tracking-[0.12em] text-muted-foreground">
-                    <Icon className="h-3 w-3" />
-                    {t}s
-                    <span className="ml-auto font-courier tabular-nums text-foreground/60">
-                      {ps.length}
-                    </span>
-                  </div>
-                  {ps.map((p) => (
-                    <button
-                      key={p.path}
-                      onClick={() => setSelected(p.path)}
-                      className={cn(
-                        "w-full border-b border-border px-3 py-2 text-left transition-colors hover:bg-foreground/5",
-                        current?.path === p.path && "bg-foreground/5",
-                      )}
-                    >
-                      <div className="truncate font-display text-xs text-foreground">
-                        {p.title}
-                      </div>
-                      {p.summary && (
-                        <div className="mt-0.5 truncate font-courier text-[0.7rem] text-muted-foreground">
-                          {p.summary}
-                        </div>
-                      )}
-                    </button>
-                  ))}
+    <div className="grid grid-cols-[280px_1fr] gap-px bg-border">
+      <div className="flex flex-col bg-background">
+        <div className="border-b border-border p-2">
+          <Input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Search"
+            className="h-8"
+          />
+        </div>
+        <div className="flex-1 overflow-y-auto max-h-[76vh]">
+          {TYPE_ORDER.map((t) => {
+            const ps = grouped[t];
+            if (!ps || ps.length === 0) return null;
+            return (
+              <div key={t}>
+                <div className="sticky top-0 bg-background/95 backdrop-blur px-3 py-1 font-courier text-[0.7rem] tracking-[0.05em] text-muted-foreground">
+                  {t}
+                  <span className="ml-2 tabular-nums opacity-60">{ps.length}</span>
                 </div>
-              );
-            })}
-            {filtered.length === 0 && (
-              <div className="px-3 py-6 text-center font-display text-xs text-muted-foreground">
-                No pages match.
+                {ps.map((p) => (
+                  <button
+                    key={p.path}
+                    onClick={() => setSelected(p.path)}
+                    className={cn(
+                      "block w-full px-3 py-1.5 text-left transition-colors",
+                      "hover:bg-foreground/5",
+                      current?.path === p.path && "bg-foreground/5",
+                    )}
+                  >
+                    <div className="truncate font-courier text-sm text-foreground">
+                      {p.title}
+                    </div>
+                  </button>
+                ))}
               </div>
-            )}
-          </div>
-        </Card>
-
-        <Card className="max-h-[calc(70vh+44px)] overflow-y-auto p-5">
-          {current ? (
-            <PageView page={current} onNavigate={setSelected} pages={pages} />
-          ) : (
-            <p className="font-display text-xs text-muted-foreground">Select a page.</p>
+            );
+          })}
+          {filtered.length === 0 && (
+            <div className="px-3 py-6 text-center font-courier text-xs text-muted-foreground">
+              No match.
+            </div>
           )}
-        </Card>
+        </div>
       </div>
+
+      <div className="bg-background overflow-y-auto max-h-[calc(76vh+44px)]">
+        {current ? (
+          <PageView page={current} onNavigate={setSelected} pages={pages} />
+        ) : (
+          <p className="p-5 font-courier text-xs text-muted-foreground">
+            Select a page.
+          </p>
+        )}
+      </div>
+    </div>
     </div>
   );
 }
 
-function StatCard({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+function AskPanel({
+  input,
+  onInput,
+  onSubmit,
+  asking,
+  result,
+  paths,
+  onNavigate,
+  onClear,
+}: {
+  input: string;
+  onInput: (v: string) => void;
+  onSubmit: () => void;
+  asking: boolean;
+  result: WikiAskResponse | null;
+  paths: Set<string>;
+  onNavigate: (p: string) => void;
+  onClear: () => void;
+}) {
   return (
-    <Card>
-      <CardContent className="p-3">
-        <div className="font-display text-[0.65rem] uppercase tracking-[0.12em] text-muted-foreground">
-          {label}
-        </div>
-        <div
-          className={cn(
-            "mt-1 truncate text-lg font-bold tabular-nums text-foreground",
-            mono && "font-courier text-sm",
-          )}
-          title={value}
+    <div className="border border-border">
+      <form
+        className="flex items-stretch"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSubmit();
+        }}
+      >
+        <Input
+          value={input}
+          onChange={(e) => onInput(e.target.value)}
+          placeholder="Ask the wiki…"
+          className="h-10 border-0 bg-transparent text-sm"
+          disabled={asking}
+        />
+        <button
+          type="submit"
+          disabled={asking || !input.trim()}
+          className="border-l border-border px-4 font-courier text-xs uppercase tracking-[0.12em] text-foreground/80 hover:bg-foreground/5 disabled:opacity-40 disabled:cursor-not-allowed"
         >
-          {value}
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
+          {asking ? "…" : "Ask"}
+        </button>
+        {result && (
+          <button
+            type="button"
+            onClick={onClear}
+            className="border-l border-border px-3 font-courier text-xs text-muted-foreground hover:text-foreground"
+          >
+            Clear
+          </button>
+        )}
+      </form>
 
-function shortPath(p: string): string {
-  const home = "/Users/";
-  if (p.startsWith(home)) {
-    const rest = p.slice(home.length);
-    const slash = rest.indexOf("/");
-    return slash >= 0 ? `~${rest.slice(slash)}` : p;
-  }
-  return p;
+      {result && (
+        <div className="border-t border-border p-4 space-y-3">
+          <div className="font-courier text-xs text-muted-foreground">
+            {result.reason}
+          </div>
+
+          {result.answer && (
+            <div className="font-courier text-sm leading-7 text-foreground/90 max-w-prose">
+              {renderMarkdown(result.answer, paths, onNavigate)}
+            </div>
+          )}
+
+          {result.pages_considered.length > 0 && (
+            <div>
+              <div className="font-courier text-[0.7rem] text-muted-foreground mb-1">
+                retrieved
+              </div>
+              <div className="flex flex-wrap gap-x-3 gap-y-1">
+                {result.pages_considered.map((p) => (
+                  <WikiLink
+                    key={p}
+                    target={p}
+                    paths={paths}
+                    onNavigate={onNavigate}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function PageView({
@@ -242,65 +302,81 @@ function PageView({
 }) {
   const paths = new Set(pages.map((p) => p.path));
   const mode = page.frontmatter.extraction_mode;
-  const modeReason = page.frontmatter.extraction_reason;
-  const modeVariant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" =
-    (mode ? MODE_VARIANTS[mode] : undefined) ?? "outline";
+  const reason = page.frontmatter.extraction_reason;
 
   return (
-    <article className="space-y-4">
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 className="font-expanded text-lg font-bold tracking-[0.04em] text-foreground">
-          {page.title}
-        </h2>
-        <div className="flex items-center gap-2">
-          {mode && (
-            <Badge
-              variant={modeVariant}
-              title={modeReason ? `Extraction: ${modeReason}` : undefined}
-            >
-              {mode}
-            </Badge>
-          )}
-          {page.type && <Badge variant="outline">{page.type}</Badge>}
+    <article className="max-w-prose px-6 py-6">
+      <div className="mb-5">
+        <div className="font-courier text-[0.7rem] text-muted-foreground">
+          {page.path}
         </div>
+        <h1 className="mt-1 font-courier text-2xl font-bold text-foreground">
+          {page.title}
+        </h1>
+        {page.summary && (
+          <p className="mt-2 font-courier text-sm leading-6 text-foreground/80">
+            {page.summary}
+          </p>
+        )}
+        {mode && (
+          <div className="mt-3 font-courier text-[0.7rem] text-muted-foreground">
+            <span className="text-foreground/70">{mode}</span>
+            {reason && <span className="opacity-70"> · {reason}</span>}
+          </div>
+        )}
       </div>
 
-      {page.summary && (
-        <p className="font-courier text-sm text-foreground/80">{page.summary}</p>
-      )}
-
-      {modeReason && (
-        <p className="font-courier text-xs text-muted-foreground">{modeReason}</p>
-      )}
-
-      <div className="prose-wiki font-courier text-sm leading-6">
+      <div className="font-courier text-sm leading-7 text-foreground/90">
         {renderMarkdown(page.body, paths, onNavigate)}
       </div>
 
       {page.frontmatter.sources && (
-        <div className="border-t border-border pt-3">
-          <div className="mb-2 font-display text-[0.65rem] uppercase tracking-[0.12em] text-muted-foreground">
-            Sources
+        <div className="mt-6 pt-4 border-t border-border">
+          <div className="mb-2 font-courier text-[0.7rem] text-muted-foreground">
+            sources
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="space-y-1">
             {extractLinks(page.frontmatter.sources).map((s) => (
-              <button
+              <WikiLink
                 key={s}
-                onClick={() => paths.has(s) && onNavigate(s)}
-                className={cn(
-                  "border px-2 py-0.5 font-courier text-xs transition-colors",
-                  paths.has(s)
-                    ? "border-foreground/30 text-foreground hover:bg-foreground/10"
-                    : "cursor-default border-border text-muted-foreground opacity-60",
-                )}
-              >
-                {s}
-              </button>
+                target={s}
+                paths={paths}
+                onNavigate={onNavigate}
+                className="block"
+              />
             ))}
           </div>
         </div>
       )}
     </article>
+  );
+}
+
+function WikiLink({
+  target,
+  paths,
+  onNavigate,
+  className,
+}: {
+  target: string;
+  paths: Set<string>;
+  onNavigate: (p: string) => void;
+  className?: string;
+}) {
+  const exists = paths.has(target);
+  return (
+    <button
+      onClick={() => exists && onNavigate(target)}
+      className={cn(
+        "font-courier text-sm underline-offset-2 transition-colors",
+        exists
+          ? "text-foreground hover:underline"
+          : "text-muted-foreground cursor-default",
+        className,
+      )}
+    >
+      {target}
+    </button>
   );
 }
 
@@ -324,7 +400,7 @@ function renderMarkdown(
   const flushList = (key: string) => {
     if (inList) {
       out.push(
-        <ul key={key} className="my-2 ml-5 list-disc space-y-1">
+        <ul key={key} className="my-3 ml-5 list-disc space-y-1">
           {listItems}
         </ul>,
       );
@@ -341,10 +417,10 @@ function renderMarkdown(
       const text = h[2];
       const cls =
         level === 1
-          ? "font-expanded text-base font-bold mt-4 mb-2 tracking-[0.04em]"
+          ? "font-courier text-base font-bold mt-5 mb-2"
           : level === 2
-            ? "font-expanded text-sm font-bold mt-3 mb-1 tracking-[0.04em]"
-            : "font-display text-xs font-bold mt-2 mb-1 uppercase tracking-[0.12em] text-muted-foreground";
+            ? "font-courier text-sm font-bold mt-4 mb-1.5"
+            : "font-courier text-sm font-bold mt-3 mb-1 text-muted-foreground";
       out.push(
         <div key={`h${i}`} className={cls}>
           {renderInline(text, paths, onNavigate)}
@@ -388,30 +464,23 @@ function renderInline(
   while ((m = re.exec(text)) !== null) {
     if (m.index > last) parts.push(text.slice(last, m.index));
     if (m[1]) {
-      const target = m[1];
-      const exists = paths.has(target);
       parts.push(
-        <button
+        <WikiLink
           key={`k${idx++}`}
-          onClick={() => exists && onNavigate(target)}
-          className={cn(
-            "px-1 font-courier text-xs transition-colors",
-            exists
-              ? "text-foreground underline decoration-foreground/30 underline-offset-2 hover:bg-foreground/10"
-              : "cursor-default text-muted-foreground opacity-60",
-          )}
-        >
-          {target}
-        </button>,
+          target={m[1]}
+          paths={paths}
+          onNavigate={onNavigate}
+        />,
       );
     } else if (m[2]) {
-      parts.push(<strong key={`k${idx++}`}>{m[2]}</strong>);
+      parts.push(
+        <strong key={`k${idx++}`} className="text-foreground">
+          {m[2]}
+        </strong>,
+      );
     } else if (m[3]) {
       parts.push(
-        <code
-          key={`k${idx++}`}
-          className="bg-foreground/5 px-1 font-courier text-xs"
-        >
+        <code key={`k${idx++}`} className="font-courier text-[0.85em]">
           {m[3]}
         </code>,
       );
