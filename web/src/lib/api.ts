@@ -182,6 +182,11 @@ export const api = {
       },
     );
   },
+
+  // Icarus wiki (read-only browser of $FABRIC_DIR/wiki)
+  getWikiPages: () => fetchJSON<WikiPagesResponse>("/api/wiki/pages"),
+  getWikiPage: (path: string) =>
+    fetchJSON<WikiPage>(`/api/wiki/page?path=${encodeURIComponent(path)}`),
 };
 
 export interface PlatformStatus {
@@ -414,4 +419,24 @@ export interface OAuthPollResponse {
   status: "pending" | "approved" | "denied" | "expired" | "error";
   error_message?: string | null;
   expires_at?: number | null;
+}
+
+// ── Icarus wiki ─────────────────────────────────────────────────────────
+
+export interface WikiPage {
+  path: string;
+  type?: string;
+  title?: string;
+  summary?: string;
+  frontmatter: Record<string, string>;
+  body: string;
+  links: string[];
+  updated?: string;
+}
+
+export interface WikiPagesResponse {
+  pages: WikiPage[];
+  fabric_dir: string;
+  wiki_dir: string;
+  exists: boolean;
 }

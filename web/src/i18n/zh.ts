@@ -61,6 +61,7 @@ export const zh: Translations = {
       skills: "技能",
       config: "配置",
       keys: "密钥",
+      icarus: "伊卡洛斯",
     },
   },
 

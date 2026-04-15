@@ -14,6 +14,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import sys
 import threading
@@ -2066,6 +2067,113 @@ def mount_spa(application: FastAPI):
         ):
             return FileResponse(file_path)
         return _serve_index()
+
+
+# ---------------------------------------------------------------------------
+# Icarus wiki — read-only browser of $FABRIC_DIR/wiki.
+# The wiki is written by the icarus plugin (wiki_init / wiki_ingest tools).
+# These routes just surface the filesystem to the dashboard.
+# ---------------------------------------------------------------------------
+
+_WIKI_SUBDIRS = ("entities", "topics", "sources", "indexes", "notes")
+
+
+def _wiki_fabric_dir() -> Path:
+    return Path(os.environ.get("FABRIC_DIR", str(Path.home() / "fabric")))
+
+
+def _wiki_dir() -> Path:
+    return _wiki_fabric_dir() / "wiki"
+
+
+def _wiki_type_for_subdir(sub: str, fm_type: str | None) -> str:
+    if fm_type:
+        return fm_type
+    if sub == "indexes":
+        return "index"
+    return sub.rstrip("s")
+
+
+def _parse_wiki_frontmatter(text: str) -> tuple[Dict[str, str], str]:
+    """Line-by-line parse of the wiki's YAML-ish frontmatter.
+
+    The wiki writer emits ``key: value`` lines without quoting, so strict
+    YAML rejects values containing colons (summaries with "agent: plugin"
+    etc.). We accept whatever comes before the first colon on each line as
+    the key and whatever follows as the value, mirroring the Icarus writer.
+    """
+    if not text.startswith("---\n"):
+        return {}, text
+    end = text.find("\n---\n", 4)
+    if end < 0:
+        return {}, text
+    fm: Dict[str, str] = {}
+    for line in text[4:end].splitlines():
+        if ":" not in line:
+            continue
+        k, _, v = line.partition(":")
+        v = v.strip()
+        if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
+            v = v[1:-1]
+        fm[k.strip()] = v
+    return fm, text[end + 5:]
+
+
+def _wiki_extract_links(body: str) -> List[str]:
+    return list(dict.fromkeys(re.findall(r"\[\[([^\]]+)\]\]", body)))
+
+
+@app.get("/api/wiki/pages")
+async def wiki_pages() -> Dict[str, Any]:
+    """List all pages in $FABRIC_DIR/wiki, grouped by subdir."""
+    wiki = _wiki_dir()
+    pages: List[Dict[str, Any]] = []
+    if wiki.exists():
+        for sub in _WIKI_SUBDIRS:
+            d = wiki / sub
+            if not d.is_dir():
+                continue
+            for f in sorted(d.glob("*.md")):
+                try:
+                    text = f.read_text("utf-8", errors="replace")
+                except OSError:
+                    continue
+                fm, body = _parse_wiki_frontmatter(text)
+                pages.append({
+                    "path": f"{sub}/{f.stem}",
+                    "type": _wiki_type_for_subdir(sub, fm.get("type")),
+                    "title": fm.get("title") or f.stem,
+                    "summary": fm.get("summary") or "",
+                    "frontmatter": fm,
+                    "body": body,
+                    "links": _wiki_extract_links(body),
+                    "updated": fm.get("updated") or fm.get("created") or "",
+                })
+    pages.sort(key=lambda p: p.get("updated", ""), reverse=True)
+    return {
+        "pages": pages,
+        "fabric_dir": str(_wiki_fabric_dir()),
+        "wiki_dir": str(wiki),
+        "exists": wiki.exists(),
+    }
+
+
+@app.get("/api/wiki/page")
+async def wiki_page(path: str) -> Dict[str, Any]:
+    """Return one page by `subdir/slug` relative path (no `.md` suffix)."""
+    rel = path.lstrip("/")
+    if ".." in rel or rel.endswith(".md"):
+        raise HTTPException(status_code=400, detail="invalid path")
+    full = (_wiki_dir() / f"{rel}.md").resolve()
+    try:
+        full.relative_to(_wiki_dir().resolve())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="path escapes wiki dir")
+    if not full.exists() or not full.is_file():
+        raise HTTPException(status_code=404, detail="page not found")
+    text = full.read_text("utf-8", errors="replace")
+    fm, body = _parse_wiki_frontmatter(text)
+    return {"path": rel, "frontmatter": fm, "body": body, "links": _wiki_extract_links(body)}
 
 
 mount_spa(app)
