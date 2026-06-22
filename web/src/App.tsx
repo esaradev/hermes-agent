@@ -1,5 +1,5 @@
 import { Routes, Route, NavLink, Navigate } from "react-router-dom";
-import { Activity, BarChart3, Clock, FileText, KeyRound, MessageSquare, Package, Settings } from "lucide-react";
+import { Activity, BarChart3, BookOpen, Clock, FileText, KeyRound, MessageSquare, Package, Settings } from "lucide-react";
 import StatusPage from "@/pages/StatusPage";
 import ConfigPage from "@/pages/ConfigPage";
 import EnvPage from "@/pages/EnvPage";
@@ -8,6 +8,7 @@ import LogsPage from "@/pages/LogsPage";
 import AnalyticsPage from "@/pages/AnalyticsPage";
 import CronPage from "@/pages/CronPage";
 import SkillsPage from "@/pages/SkillsPage";
+import IcarusPage from "@/pages/IcarusPage";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { useI18n } from "@/i18n";
 
@@ -18,6 +19,7 @@ const NAV_ITEMS = [
   { path: "/logs", labelKey: "logs" as const, icon: FileText },
   { path: "/cron", labelKey: "cron" as const, icon: Clock },
   { path: "/skills", labelKey: "skills" as const, icon: Package },
+  { path: "/icarus", labelKey: "icarus" as const, icon: BookOpen },
   { path: "/config", labelKey: "config" as const, icon: Settings },
   { path: "/env", labelKey: "keys" as const, icon: KeyRound },
 ] as const;
@@ -83,6 +85,7 @@ export default function App() {
           <Route path="/logs" element={<LogsPage />} />
           <Route path="/cron" element={<CronPage />} />
           <Route path="/skills" element={<SkillsPage />} />
+          <Route path="/icarus" element={<IcarusPage />} />
           <Route path="/config" element={<ConfigPage />} />
           <Route path="/env" element={<EnvPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />

@@ -63,6 +63,7 @@ export interface Translations {
       skills: string;
       config: string;
       keys: string;
+      icarus: string;
     };
   };
 
